@@ -595,10 +595,24 @@ export async function listProducts(f: ProductFilters): Promise<ProductsPage> {
 }
 
 export async function getProduct(id: string): Promise<Product | null> {
-  const row = check(
-    await getDb().from('products').select(PRODUCT_COLUMNS).eq('id', id).maybeSingle()
-  ) as ProductRow | null;
-  return row ? productFromRow(row) : null;
+  const db = getDb();
+  const [found, sizes] = await Promise.all([
+    db.from('products').select(PRODUCT_COLUMNS).eq('id', id).maybeSingle(),
+    db.from('product_variants').select('id, label, price, old_price, stock, sku').eq('product_id', id).order('sort_order').order('created_at').order('id'),
+  ]);
+  const row = check(found) as ProductRow | null;
+  if (!row) return null;
+  // A database from before sizes existed has no product_variants table: no sizes.
+  if (sizes.error && !NOT_READY.has((sizes.error as { code?: string }).code ?? '')) check(sizes);
+  const variants = ((sizes.data ?? []) as Record<string, unknown>[]).map((v) => ({
+    id: String(v.id),
+    label: String(v.label),
+    price: num(v.price),
+    ...(v.old_price === null || v.old_price === undefined ? {} : { oldPrice: num(v.old_price) }),
+    stock: num(v.stock),
+    sku: String(v.sku ?? ''),
+  }));
+  return { ...productFromRow(row), variants };
 }
 
 export async function listCoupons(): Promise<Coupon[]> {

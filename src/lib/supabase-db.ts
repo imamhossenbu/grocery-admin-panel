@@ -363,6 +363,21 @@ export interface ProductWrite {
   tags?: string[];
   /** Only used when a product is first created; reviews own it afterwards. */
   initialRating?: number;
+  /**
+   * Pack sizes in display order. undefined = leave the stored sizes
+   * untouched; [] = remove them all (the product is a plain product again).
+   */
+  variants?: VariantWrite[];
+}
+
+export interface VariantWrite {
+  /** Id of an existing size to update in place; absent for a new one. */
+  id?: string;
+  label: string;
+  price: number;
+  oldPrice: number | null;
+  stock: number;
+  sku: string;
 }
 
 export interface CategoryWrite {
@@ -541,7 +556,48 @@ export async function deleteProducts(ids: string[]): Promise<number> {
 }
 
 export async function setProductStock(id: string, stock: number, price?: number): Promise<void> {
+  // A product with sizes has no stock or price of its own: the database
+  // derives both from the sizes and would overwrite a value written here.
+  const sizes = await getDb().from('product_variants').select('id').eq('product_id', id).limit(1);
+  if (sizes.error && !NOT_READY_CODES.has(sizes.error.code ?? '')) throw toStoreError(sizes.error);
+  if ((sizes.data ?? []).length > 0) {
+    throw new StoreError(409, 'PRODUCT_HAS_SIZES', 'This product is sold in sizes. Open it and set the stock and price of each size.');
+  }
   await patchProduct(id, price === undefined ? { stock } : { stock, price });
+}
+
+/**
+ * Replaces a product's sizes with `variants` in one transaction (the
+ * save_product_variants SQL function): known ids are updated in place, new
+ * entries inserted, the rest deleted. The database then refreshes the
+ * product's own unit / price / stock from the sizes.
+ */
+export async function saveProductVariants(productId: string, variants: VariantWrite[]): Promise<void> {
+  const { error } = await getDb().rpc('save_product_variants', {
+    p_product_id: productId,
+    p_variants: variants.map((v) => ({
+      ...(v.id ? { id: v.id } : {}),
+      label: v.label,
+      price: v.price,
+      ...(v.oldPrice === null ? {} : { oldPrice: v.oldPrice }),
+      stock: v.stock,
+      sku: v.sku,
+    })),
+  });
+  if (!error) return;
+  if (NOT_READY_CODES.has(error.code ?? '') || /could not find the function/i.test(error.message ?? '')) {
+    // Database from before sizes existed: nothing to remove; adding needs the new schema.
+    if (variants.length === 0) return;
+    throw new StoreError(
+      503,
+      'DATABASE_NOT_READY',
+      'Sizes need the latest database schema. Run supabase/schema.sql in the Supabase SQL editor, then save again. Everything else on this product was saved.'
+    );
+  }
+  if (/PRODUCT_NOT_FOUND/.test(error.message ?? '')) {
+    throw new StoreError(404, 'NOT_FOUND', `Product "${productId}" no longer exists. Refresh and try again.`);
+  }
+  throw toStoreError(error);
 }
 
 export async function deleteProduct(id: string): Promise<void> {

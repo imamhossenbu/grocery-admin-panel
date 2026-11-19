@@ -38,6 +38,22 @@ export interface Product {
   tags?: string[];
   createdAt?: string;
   updatedAt?: string;
+  /**
+   * Pack sizes, in display order (only loaded for the product form). When a
+   * product has sizes, the database keeps `unit`/`price`/`oldPrice` equal to
+   * the first size and `stock` equal to the total of all sizes.
+   */
+  variants?: ProductVariant[];
+}
+
+/** One pack size of a product, with its own price and stock. */
+export interface ProductVariant {
+  id: string;
+  label: string;
+  price: number;
+  oldPrice?: number;
+  stock: number;
+  sku: string;
 }
 
 export interface Coupon {
@@ -58,6 +74,8 @@ export interface Coupon {
 
 export interface OrderItem {
   productId: string;
+  /** The size that was bought; absent for a plain product. */
+  variantId?: string;
   name: string;
   unit: string;
   price: number;

@@ -9,6 +9,7 @@ import {
   type CategoryWrite,
   type CouponWrite,
   type ProductWrite,
+  type VariantWrite,
 } from './supabase-db';
 
 // Server-side validation of the `payload` of each /api/store action. Every
@@ -101,7 +102,52 @@ export function parseId(p: Payload, key: 'id' | 'code' = 'id', label = 'Id'): st
   return requiredString(p, key, label, 200);
 }
 
+const UUID_ANY_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_VARIANTS = 20;
+
+/** undefined (key absent) = leave the stored sizes untouched. */
+function parseVariants(value: unknown): VariantWrite[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) throw invalid('Sizes must be a list.');
+  if (value.length > MAX_VARIANTS) throw invalid(`A product can have at most ${MAX_VARIANTS} sizes.`);
+  const seen = new Set<string>();
+  return value.map((raw, i) => {
+    const n = `Size ${i + 1}`;
+    const v = asPayload(raw);
+    const label = requiredString(v, 'label', `${n}: name`, 100);
+    if (seen.has(label.toLowerCase())) throw invalid(`Two sizes are both called "${label}". Give each size its own name.`);
+    seen.add(label.toLowerCase());
+    const price = money(v.price, `${n}: price`);
+    const oldPrice = optionalMoney(v.oldPrice, `${n}: old price`);
+    if (oldPrice !== null && oldPrice <= price) throw invalid(`${n}: the old (crossed-out) price should be higher than the price.`);
+    const id = v.id;
+    if (id !== undefined && id !== null && id !== '' && (typeof id !== 'string' || !UUID_ANY_RE.test(id))) {
+      throw invalid(`${n}: invalid id.`);
+    }
+    return {
+      ...(typeof id === 'string' && id ? { id: id.toLowerCase() } : {}),
+      label,
+      price,
+      oldPrice,
+      stock: wholeNumber(v.stock, `${n}: stock`),
+      sku: optionalString(v, 'sku', `${n}: SKU`, 100) ?? '',
+    };
+  });
+}
+
 export function parseProduct(p: Payload): ProductWrite {
+  const variants = parseVariants(p.variants);
+  if (variants?.length) {
+    // With sizes, the product's own unit / price / stock are derived from
+    // them (first size, total stock); whatever the client sent is ignored.
+    p = {
+      ...p,
+      unit: variants[0].label,
+      price: variants[0].price,
+      oldPrice: variants[0].oldPrice,
+      stock: variants.reduce((n, v) => n + v.stock, 0),
+    };
+  }
   const price = money(p.price, 'Price');
   const oldPrice = optionalMoney(p.oldPrice, 'Old price');
   const rating = p.rating;
@@ -131,6 +177,7 @@ export function parseProduct(p: Payload): ProductWrite {
     nutrition: optionalString(p, 'nutrition', 'Nutrition', 2000),
     tags: optionalStringList(p.tags, 'Tags'),
     initialRating: typeof rating === 'number' ? Math.round(rating * 10) / 10 : undefined,
+    ...(variants ? { variants } : {}),
   };
 }
 

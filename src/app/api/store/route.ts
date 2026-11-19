@@ -24,6 +24,7 @@ import {
   setProductsActive,
   setProductsCategory,
   saveDeliverySettings,
+  saveProductVariants,
   setMessageRead,
   setReviewApproved,
   setProductFeatured,
@@ -87,10 +88,15 @@ async function runAction(action: unknown, rawPayload: unknown, actorId: string):
       const isNew =
         typeof payload.isNew === 'boolean' ? payload.isNew : !id || !(await productExists(id));
       if (isNew) {
-        return { id: await insertProduct(product, id) };
+        const newId = await insertProduct(product, id);
+        if (product.variants?.length) await saveProductVariants(newId, product.variants);
+        return { id: newId };
       }
       if (!id) throw new StoreError(400, 'VALIDATION_ERROR', 'Product id is required.');
       await updateProduct(id, product);
+      // After the product row: removing the last size leaves the unit, price
+      // and stock just written; with sizes the database derives them again.
+      if (product.variants !== undefined) await saveProductVariants(id, product.variants);
       return { id };
     }
 
