@@ -2,7 +2,8 @@ import { requireAdmin } from '@/lib/auth';
 import { revalidateStorefront } from '@/lib/revalidate-storefront';
 import { revalidateAdminData } from '@/lib/revalidate-admin';
 import { addAdmin, setAdminRole, type AddAdminResult } from '@/lib/team';
-import { NextResponse } from 'next/server';
+import { notifyOrderStatus } from '@/lib/notify-storefront';
+import { after, NextResponse } from 'next/server';
 import {
   StoreError,
   deleteCategory,
@@ -135,12 +136,21 @@ async function runAction(action: unknown, rawPayload: unknown, actorId: string):
 
     case 'UPDATE_ORDER_STATUS': {
       const { id, status } = parseOrderStatus(asPayload(rawPayload));
-      return setOrderStatus(id, status);
+      await setOrderStatus(id, status);
+      // Shopper email (out for delivery / delivered / cancelled), after the response.
+      after(() => notifyOrderStatus([id], status));
+      return;
     }
 
     case 'BULK_UPDATE_ORDER_STATUS': {
       const { ids, status } = parseBulkOrderStatus(asPayload(rawPayload));
-      return { count: await setOrdersStatus(ids, status) };
+      try {
+        return { count: await setOrdersStatus(ids, status) };
+      } finally {
+        // Also when it stopped part-way: the storefront only emails the
+        // orders that really reached this status just now.
+        after(() => notifyOrderStatus(ids, status));
+      }
     }
 
     case 'MARK_ORDER_REFUNDED':
